@@ -71,6 +71,9 @@ model Payment {
   status             String   // "pending", "completed", "failed", "refunded"
   paymentMethod      String?  // "card", "direct_debit", etc.
   
+  // Refund tracking
+  refundedAmount     Int      @default(0) // Total amount refunded in minor units (cents)
+  
   // Card/payer info (if available)
   payerIdentifier    String?  // Masked card number or identifier
   cardType           String?

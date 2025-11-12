@@ -1032,9 +1032,13 @@ function PaymentsAdmin() {
   }
 
   function openRefundModal(order, isPartial = false) {
+    const latestPayment = order.payments?.[order.payments.length - 1];
+    const refundedAmount = latestPayment?.refundedAmount || 0;
+    const remainingAmount = order.total - refundedAmount;
+    
     setRefundModal({ order, isPartial });
     setRefundPassword("");
-    setRefundAmount(isPartial ? "" : order.total.toString());
+    setRefundAmount(isPartial ? "" : remainingAmount.toString());
     setRefundError(null);
   }
 
@@ -1094,15 +1098,18 @@ function PaymentsAdmin() {
 
   function canRefund(order) {
     // Check if order is paid/completed or pending refund
-    const refundableStatuses = ["paid", "completed", "refund_pending", "refund_pending_partial"];
+    const refundableStatuses = ["paid", "completed", "refund_pending", "refund_pending_partial", "refunded_partially"];
     if (!refundableStatuses.includes(order.status)) {
       return { allowed: false, reason: "Only paid orders can be refunded" };
     }
 
     // Check if already fully refunded
     const latestPayment = order.payments?.[order.payments.length - 1];
-    if (latestPayment?.status === "refunded") {
-      return { allowed: false, reason: "Already refunded" };
+    const refundedAmount = latestPayment?.refundedAmount || 0;
+    const remainingAmount = order.total - refundedAmount;
+    
+    if (remainingAmount <= 0 || latestPayment?.status === "refunded") {
+      return { allowed: false, reason: "Already fully refunded" };
     }
 
     // Check 1-week limit
@@ -1114,7 +1121,7 @@ function PaymentsAdmin() {
       return { allowed: false, reason: `Payment is ${Math.floor(daysDiff)} days old (max 7 days)` };
     }
 
-    return { allowed: true };
+    return { allowed: true, remainingAmount };
   }
 
   function getStatusBadgeClass(status) {
@@ -1278,6 +1285,29 @@ function PaymentsAdmin() {
                     </div>
                   </div>
 
+                  {/* Refund Information */}
+                  {latestPayment.refundedAmount > 0 && (
+                    <div className="mt-4 p-4 bg-purple-50 rounded-lg border border-purple-200">
+                      <div className="text-sm font-medium text-purple-900 mb-2">💰 Refund Summary</div>
+                      <div className="grid grid-cols-2 gap-3 text-sm">
+                        <div>
+                          <span className="text-purple-700">Original Amount:</span>
+                          <span className="ml-2 font-semibold text-purple-900">{order.total.toFixed(2)} ₾</span>
+                        </div>
+                        <div>
+                          <span className="text-purple-700">Refunded:</span>
+                          <span className="ml-2 font-semibold text-purple-900">{latestPayment.refundedAmount.toFixed(2)} ₾</span>
+                        </div>
+                        {latestPayment.refundedAmount < order.total && (
+                          <div className="col-span-2">
+                            <span className="text-orange-700">Remaining:</span>
+                            <span className="ml-2 font-semibold text-orange-900">{(order.total - latestPayment.refundedAmount).toFixed(2)} ₾</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {latestPayment.lastSyncAt && (
                     <div className="mt-3 p-3 bg-blue-50 rounded-lg border border-blue-200">
                       <div className="text-xs font-medium text-blue-700">
@@ -1369,6 +1399,25 @@ function PaymentsAdmin() {
                   <p className="text-sm text-gray-500">Created</p>
                   <p className="text-sm">{new Date(selectedOrder.createdAt).toLocaleString()}</p>
                 </div>
+                {selectedOrder.payments?.[0]?.refundedAmount > 0 && (
+                  <>
+                    <div className="col-span-2 border-t border-gray-200 pt-3">
+                      <p className="text-sm text-gray-500 mb-2">Refund Information</p>
+                      <div className="grid grid-cols-2 gap-3 bg-purple-50 p-3 rounded-lg">
+                        <div>
+                          <p className="text-xs text-purple-700">Refunded Amount</p>
+                          <p className="font-bold text-purple-900">{selectedOrder.payments[0].refundedAmount.toFixed(2)} ₾</p>
+                        </div>
+                        {selectedOrder.payments[0].refundedAmount < selectedOrder.total && (
+                          <div>
+                            <p className="text-xs text-orange-700">Remaining Amount</p>
+                            <p className="font-bold text-orange-900">{(selectedOrder.total - selectedOrder.payments[0].refundedAmount).toFixed(2)} ₾</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               {selectedOrder.payments?.[0]?.gatewayResponse && (
@@ -1465,6 +1514,30 @@ function PaymentsAdmin() {
                     {refundModal.order.total.toFixed(2)} ₾
                   </span>
                 </div>
+                {(() => {
+                  const latestPayment = refundModal.order.payments?.[refundModal.order.payments.length - 1];
+                  const refundedAmount = latestPayment?.refundedAmount || 0;
+                  const remainingAmount = refundModal.order.total - refundedAmount;
+                  
+                  if (refundedAmount > 0) {
+                    return (
+                      <>
+                        <div className="flex justify-between">
+                          <span className="text-sm text-purple-600">Already Refunded:</span>
+                          <span className="text-sm font-semibold text-purple-700">
+                            {refundedAmount.toFixed(2)} ₾
+                          </span>
+                        </div>
+                        <div className="flex justify-between border-t border-gray-200 pt-2">
+                          <span className="text-sm text-orange-600">Remaining Amount:</span>
+                          <span className="text-sm font-bold text-orange-700">
+                            {remainingAmount.toFixed(2)} ₾
+                          </span>
+                        </div>
+                      </>
+                    );
+                  }
+                })()}
                 <div className="flex justify-between">
                   <span className="text-sm text-gray-600">Order Date:</span>
                   <span className="text-sm">
@@ -1474,26 +1547,32 @@ function PaymentsAdmin() {
               </div>
 
               {/* Partial Refund Amount Input */}
-              {refundModal.isPartial && (
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Refund Amount (₾)
-                  </label>
-                  <input
-                    type="number"
-                    min="0.01"
-                    max={refundModal.order.total}
-                    step="0.01"
-                    value={refundAmount}
-                    onChange={(e) => setRefundAmount(e.target.value)}
-                    className="input-field"
-                    placeholder="Enter amount to refund"
-                  />
-                  <p className="text-xs text-gray-500 mt-1">
-                    Maximum: {refundModal.order.total.toFixed(2)} ₾
-                  </p>
-                </div>
-              )}
+              {refundModal.isPartial && (() => {
+                const latestPayment = refundModal.order.payments?.[refundModal.order.payments.length - 1];
+                const refundedAmount = latestPayment?.refundedAmount || 0;
+                const remainingAmount = refundModal.order.total - refundedAmount;
+                
+                return (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      Refund Amount (₾)
+                    </label>
+                    <input
+                      type="number"
+                      min="0.01"
+                      max={remainingAmount}
+                      step="0.01"
+                      value={refundAmount}
+                      onChange={(e) => setRefundAmount(e.target.value)}
+                      className="input-field"
+                      placeholder="Enter amount to refund"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">
+                      Maximum: {remainingAmount.toFixed(2)} ₾
+                    </p>
+                  </div>
+                );
+              })()}
 
               {/* Warning */}
               <div className="bg-yellow-50 border-l-4 border-yellow-400 p-3 rounded">

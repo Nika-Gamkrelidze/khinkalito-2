@@ -92,18 +92,32 @@ export async function POST(request) {
     }
 
     // Validate refund amount if partial refund
+    const currentRefundedAmount = latestPayment.refundedAmount || 0;
+    const remainingAmount = order.total - currentRefundedAmount;
+    
     if (amount !== null && amount !== undefined) {
       const refundAmount = Number(amount);
       if (isNaN(refundAmount) || refundAmount <= 0) {
         return NextResponse.json({ error: "Invalid refund amount" }, { status: 400 });
       }
-      if (refundAmount > order.total) {
+      if (refundAmount > remainingAmount) {
         return NextResponse.json({ 
-          error: "Refund amount cannot exceed order total",
+          error: "Refund amount cannot exceed remaining amount",
           orderTotal: order.total,
+          alreadyRefunded: currentRefundedAmount,
+          remainingAmount: remainingAmount,
           requestedAmount: refundAmount
         }, { status: 400 });
       }
+    }
+    
+    // Check if already fully refunded
+    if (currentRefundedAmount >= order.total) {
+      return NextResponse.json({ 
+        error: "This order has already been fully refunded",
+        orderTotal: order.total,
+        refundedAmount: currentRefundedAmount
+      }, { status: 400 });
     }
 
     const gatewayOrderId = latestPayment.gatewayOrderId;
@@ -161,15 +175,19 @@ export async function POST(request) {
     }
 
     // Calculate refund details for storage
+    const refundAmountValue = isPartialRefund ? Number(amount) : remainingAmount;
+    const totalRefundedAmount = currentRefundedAmount + refundAmountValue;
+    
     const refundDetails = {
       refundResult,
       refundedAt: new Date().toISOString(),
       refundedBy: user.username,
       manualMode: useManualMode,
       isPartialRefund,
-      refundAmount: isPartialRefund ? amount : order.total,
+      refundAmount: refundAmountValue,
       originalAmount: order.total,
-      remainingAmount: isPartialRefund ? order.total - amount : 0,
+      remainingAmount: order.total - totalRefundedAmount,
+      totalRefunded: totalRefundedAmount,
     };
 
     // Update payment record
@@ -177,6 +195,7 @@ export async function POST(request) {
       where: { id: latestPayment.id },
       data: {
         status: newStatus,
+        refundedAmount: totalRefundedAmount,
         gatewayResponse: {
           ...(latestPayment.gatewayResponse || {}),
           refund: refundDetails,
