@@ -41,3 +41,12 @@ yarn-error.log*
 next-env.d.ts
 
 /lib/generated/prisma
+
+# DB restore artifacts + recovered data (contain real customer PII — keep out of the public repo)
+/_restore
+/_recovered
+/data
+
+# local tooling artifacts
+/supabase/.temp
+/.claude
