@@ -1,73 +1,64 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, useEffect } from "react";
-import { GoogleMap, MarkerF, CircleF, useJsApiLoader } from "@react-google-maps/api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Map, Marker, ZoomControl } from "pigeon-maps";
+
+// Free OpenStreetMap tiles — no API key, no billing required.
+const osmProvider = (x, y, z) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
 
 export default function MapPicker({ value, onChange, onAddress, height = 320 }) {
-  const defaultCenter = useMemo(() => ({ lat: 41.7151, lng: 44.8271 }), []); // Tbilisi
-  const center = useMemo(() => ({
-    lat: value?.lat ?? defaultCenter.lat,
-    lng: value?.lng ?? defaultCenter.lng
-  }), [value, defaultCenter]);
+  const defaultCenter = useMemo(() => [41.7151, 44.8271], []); // Tbilisi
+  const [view, setView] = useState({ center: defaultCenter, zoom: 13 });
+  // Remounting the map is the reliable way to jump it to a new location;
+  // pigeon-maps ignores large programmatic centre changes in controlled mode.
+  const [mapKey, setMapKey] = useState(0);
   const [isLocating, setIsLocating] = useState(false);
-  const [map, setMap] = useState(null);
-  const [accuracy, setAccuracy] = useState(null);
+  // Set when the pin change originated from this component (map click), so we
+  // don't yank the map out from under the user.
+  const skipRecenterRef = useRef(false);
   const watchIdRef = useRef(null);
   const watchUpdatesRef = useRef(0);
   const locateTimeoutRef = useRef(null);
 
-  const { isLoaded } = useJsApiLoader({
-    id: "google-map-script",
-    googleMapsApiKey: process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || ""
-  });
-
-  const reverseGeocode = useCallback(async (lat, lng) => {
-    try {
-      // Prefer Google Geocoder if available
-      if (window?.google?.maps) {
-        const geocoder = new window.google.maps.Geocoder();
-        const res = await geocoder.geocode({ location: { lat, lng } });
-        const label = res?.results?.[0]?.formatted_address || "";
-        if (label) {
-          onAddress?.(label);
-          return;
-        }
+  // Map pin -> street address (reverse geocoding via Nominatim)
+  const reverseGeocode = useCallback(
+    async (lat, lng) => {
+      try {
+        const r = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
+          { headers: { Accept: "application/json" } }
+        );
+        const d = await r.json();
+        const label = d?.display_name || "";
+        if (label) onAddress?.(label);
+      } catch {
+        // ignore geocoding errors
       }
-      // Fallback to Nominatim if Google geocoder unavailable/no results
-      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`);
-      const d = await r.json();
-      const label = d?.display_name || "";
-      onAddress?.(label);
-    } catch (err) {
-      // silently ignore geocoding errors
-    }
-  }, [onAddress]);
+    },
+    [onAddress]
+  );
 
-  const handleClick = useCallback((event) => {
-    let lat, lng;
-    if (event?.latLng) {
-      lat = event.latLng.lat();
-      lng = event.latLng.lng();
-    } else if (Array.isArray(event)) {
-      lat = event[0];
-      lng = event[1];
-    } else if (event?.lat && event?.lng) {
-      lat = event.lat;
-      lng = event.lng;
-    } else {
-      return;
-    }
-    const next = { lat, lng };
-    onChange?.(next);
-    // Clear previous accuracy if user manually chose a point
-    if (!Array.isArray(event)) setAccuracy(null);
-    if (map) {
-      map.panTo({ lat, lng });
-    }
-    reverseGeocode(lat, lng);
-  }, [onChange, reverseGeocode]);
+  const applyLocation = useCallback(
+    (lat, lng, { recenter }) => {
+      skipRecenterRef.current = !recenter;
+      onChange?.({ lat, lng });
+      reverseGeocode(lat, lng);
+    },
+    [onChange, reverseGeocode]
+  );
 
-  function stopWatching() {
+  // A pin set from outside (address typed -> forward geocode) recentres the map.
+  useEffect(() => {
+    if (value?.lat == null || value?.lng == null) return;
+    if (skipRecenterRef.current) {
+      skipRecenterRef.current = false;
+      return; // came from a map click; leave the viewport alone
+    }
+    setView({ center: [value.lat, value.lng], zoom: 16 });
+    setMapKey((k) => k + 1);
+  }, [value?.lat, value?.lng]);
+
+  const stopWatching = useCallback(() => {
     if (watchIdRef.current != null) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
@@ -77,9 +68,9 @@ export default function MapPicker({ value, onChange, onAddress, height = 320 }) 
       clearTimeout(locateTimeoutRef.current);
       locateTimeoutRef.current = null;
     }
-  }
+  }, []);
 
-  useEffect(() => () => stopWatching(), []);
+  useEffect(() => () => stopWatching(), [stopWatching]);
 
   function locateUser() {
     if (!navigator?.geolocation) return;
@@ -87,7 +78,6 @@ export default function MapPicker({ value, onChange, onAddress, height = 320 }) 
     stopWatching();
     const desiredAccuracyMeters = 25;
     const maxUpdates = 8;
-    // Hard timeout to prevent endless locating state
     locateTimeoutRef.current = setTimeout(() => {
       stopWatching();
       setIsLocating(false);
@@ -95,15 +85,9 @@ export default function MapPicker({ value, onChange, onAddress, height = 320 }) 
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
         watchUpdatesRef.current += 1;
-        const { latitude, longitude, accuracy: acc } = pos.coords;
-        setAccuracy(acc ?? null);
-        handleClick([latitude, longitude]);
-        if (map) {
-          map.panTo({ lat: latitude, lng: longitude });
-          if (acc && acc < 120) map.setZoom(16);
-          if (acc && acc < 60) map.setZoom(17);
-        }
-        if ((acc && acc <= desiredAccuracyMeters) || watchUpdatesRef.current >= maxUpdates) {
+        const { latitude, longitude, accuracy } = pos.coords;
+        applyLocation(latitude, longitude, { recenter: true });
+        if ((accuracy && accuracy <= desiredAccuracyMeters) || watchUpdatesRef.current >= maxUpdates) {
           stopWatching();
           setIsLocating(false);
         }
@@ -117,7 +101,10 @@ export default function MapPicker({ value, onChange, onAddress, height = 320 }) 
   }
 
   return (
-    <div style={{ height }} className="w-full rounded overflow-hidden border border-black/10 relative">
+    <div
+      style={{ height }}
+      className="w-full rounded overflow-hidden border border-black/10 relative"
+    >
       <button
         type="button"
         onClick={locateUser}
@@ -126,46 +113,29 @@ export default function MapPicker({ value, onChange, onAddress, height = 320 }) 
       >
         {isLocating ? "Locating..." : "Use my location"}
       </button>
-      {isLoaded ? (
-        <GoogleMap
-          mapContainerStyle={{ width: "100%", height: "100%" }}
-          center={center}
-          zoom={13}
-          onClick={handleClick}
-          onLoad={(m) => {
-            setMap(m);
-          }}
-          options={{
-            streetViewControl: false,
-            fullscreenControl: false,
-            mapTypeControl: false,
-            clickableIcons: false,
-            gestureHandling: "greedy"
-          }}
-        >
-          {value?.lat && value?.lng ? (
-            <MarkerF position={{ lat: value.lat, lng: value.lng }} />
-          ) : null}
-          {value?.lat && value?.lng && accuracy ? (
-            <CircleF
-              center={{ lat: value.lat, lng: value.lng }}
-              radius={Math.max(accuracy, 15)}
-              options={{
-                fillColor: "#3b82f6",
-                fillOpacity: 0.15,
-                strokeColor: "#3b82f6",
-                strokeOpacity: 0.6,
-                strokeWeight: 1
-              }}
-            />
-          ) : null}
-        </GoogleMap>
-      ) : (
-        <div className="w-full h-full flex items-center justify-center text-sm text-gray-500">
-          Loading map...
-        </div>
-      )}
+      <Map
+        key={mapKey}
+        provider={osmProvider}
+        dprs={[1, 2]}
+        defaultWidth={600}
+        defaultHeight={typeof height === "number" ? height : 320}
+        defaultCenter={view.center}
+        defaultZoom={view.zoom}
+        onClick={({ latLng }) => applyLocation(latLng[0], latLng[1], { recenter: false })}
+        attribution={
+          <span>
+            ©{" "}
+            <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
+              OpenStreetMap
+            </a>
+          </span>
+        }
+      >
+        <ZoomControl />
+        {value?.lat != null && value?.lng != null ? (
+          <Marker width={44} color="#ef4444" anchor={[value.lat, value.lng]} />
+        ) : null}
+      </Map>
     </div>
   );
 }
-

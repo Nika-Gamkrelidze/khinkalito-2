@@ -127,22 +127,25 @@ function ProductCard({ product, onAdd, t }) {
         
         <div className="mt-auto space-y-3">
           <div className="text-sm font-medium text-gray-700">Size Options:</div>
-          <div className="flex gap-3 md:gap-10">
+          <div
+            className="grid gap-3"
+            style={{ gridTemplateColumns: `repeat(${product.sizes.length}, minmax(0, 1fr))` }}
+          >
             {product.sizes.map((s) => (
               <button
                 key={s.sizeKg}
                 onClick={() => setSize(s.sizeKg)}
-                className={`flex-1 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
-                  size === s.sizeKg 
-                    ? "size-option--active transform scale-105" 
+                className={`min-w-0 h-12 px-2 rounded-lg text-sm font-medium transition-colors duration-200 flex items-center justify-center ${
+                  size === s.sizeKg
+                    ? "size-option--active"
                     : "size-option"
                 }`}
               >
-                <div className="flex flex-col md:flex-row md:items-center md:justify-between md:gap-3 w-full">
-                  <span className="text-[10px] md:text-xs opacity-70 md:opacity-80">{s.sizeKg === 0.5 ? "Small" : "Large"}</span>
-                  <span className="font-semibold text-xs md:text-sm">{s.sizeKg}kg</span>
-                  <span className="text-[10px] md:text-xs">{s.price.toFixed(0)} ₾</span>
-                </div>
+                <span className="flex flex-col md:flex-row items-center justify-center md:gap-2 w-full min-w-0 leading-tight">
+                  <span className="text-[10px] md:text-xs opacity-70 md:opacity-80 whitespace-nowrap">{s.sizeKg === 0.5 ? "Small" : "Large"}</span>
+                  <span className="font-semibold text-xs md:text-sm whitespace-nowrap">{s.sizeKg}kg</span>
+                  <span className="text-[10px] md:text-xs whitespace-nowrap">{s.price.toFixed(0)} ₾</span>
+                </span>
               </button>
             ))}
           </div>
@@ -151,7 +154,7 @@ function ProductCard({ product, onAdd, t }) {
         <div className="pt-2">
           <button 
             onClick={() => onAdd(product.id, selected.sizeKg)} 
-            className="btn-primary w-full justify-center text-xs md:text-base font-semibold py-2.5 md:py-3 hover:scale-105 transition-transform duration-200"
+            className="btn-primary w-full h-12 justify-center text-xs md:text-base font-semibold hover:scale-105 transition-transform duration-200"
           >
             <CartIcon />
             <span className="text-2xs md:text-base">{t("common.cart")} {selected.price.toFixed(0)}₾</span>
@@ -251,22 +254,12 @@ export default function Home() {
       try {
         const text = addressText.trim();
         if (!text) return;
-        if (window?.google?.maps) {
-          const geocoder = new window.google.maps.Geocoder();
-          const result = await geocoder.geocode({ address: text, componentRestrictions: { country: "GE" } });
-          const first = result?.results?.[0];
-          const loc = first?.geometry?.location;
-          if (loc) {
-            if (currentSeq === geocodeSeqRef.current) {
-              const next = { lat: typeof loc.lat === 'function' ? loc.lat() : loc.lat, lng: typeof loc.lng === 'function' ? loc.lng() : loc.lng };
-              setLocation(next);
-            }
-            return;
-          }
-        }
-        // Fallback to Nominatim forward geocoding
-        const q = encodeURIComponent(addressText);
-        const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&countrycodes=ge&q=${q}&limit=1`);
+        // Forward geocoding via Nominatim (OpenStreetMap) — no API key required
+        const q = encodeURIComponent(text);
+        const r = await fetch(
+          `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=ge&q=${q}&limit=1`,
+          { headers: { Accept: "application/json" } }
+        );
         const arr = await r.json();
         const first = Array.isArray(arr) ? arr[0] : null;
         if (first?.lat && first?.lon && currentSeq === geocodeSeqRef.current) {
